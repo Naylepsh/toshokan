@@ -3,6 +3,8 @@ package domain
 
 import java.nio.file.Path
 
+import library.asset.domain.{AssetId, EntryId}
+
 type EntryMediaId = EntryMediaId.Type
 object EntryMediaId extends neotype.Newtype[Long]
 
@@ -21,7 +23,9 @@ case class EntryMedia(
     modifiedAt: Long,
     size: Long,
     thumbnailExt: Option[String],
-    missingSince: Option[Long]
+    missingSince: Option[Long],
+    assetId: Option[AssetId],
+    entryId: Option[EntryId]
 )
 
 case class Config(roots: List[Path], thumbnailDir: Path)

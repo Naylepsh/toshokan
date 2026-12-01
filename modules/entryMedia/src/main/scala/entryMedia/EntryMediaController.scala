@@ -6,6 +6,8 @@ import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import entryMedia.domain.*
+import library.asset.AssetRepository
+import library.asset.domain.{AssetId, EntryId}
 import org.http4s.*
 import org.http4s.dsl.impl.OptionalQueryParamDecoderMatcher
 import org.http4s.headers.*
@@ -14,6 +16,7 @@ import org.http4s.server.Router
 
 class EntryMediaController(
     repository: EntryMediaRepository,
+    assetRepository: AssetRepository,
     scanner: EntryMediaScanner,
     view: EntryMediaView,
     config: Config,
@@ -39,12 +42,13 @@ class EntryMediaController(
         )
         total <- repository.count(query)
         tags  <- repository.findTags(mediaList.map(_.id))
-      yield (mediaList, total, tags))
+        links <- findLinks(mediaList)
+      yield (mediaList, total, tags, links))
         .transact(xa)
-        .flatMap: (mediaList, total, tags) =>
+        .flatMap: (mediaList, total, tags, links) =>
           val totalPages = ((total + pageSize - 1) / pageSize).max(1)
           Ok(
-            view.renderMedia(mediaList, tags, current, totalPages, raw),
+            view.renderMedia(mediaList, tags, links, current, totalPages, raw),
             `Content-Type`(MediaType.text.html)
           )
 
@@ -60,15 +64,82 @@ class EntryMediaController(
       (for
         media <- repository.findById(id)
         tags  <- repository.findTags(List(id))
-      yield (media, tags.getOrElse(id, Nil)))
+        links <- findLinks(media.toList)
+      yield (media, tags.getOrElse(id, Nil), links.get(id)))
         .transact(xa)
         .flatMap:
-          case (Some(media), tags) if media.missingSince.isEmpty =>
+          case (Some(media), tags, link) if media.missingSince.isEmpty =>
             Ok(
-              view.renderReader(media, tags),
+              view.renderReader(media, tags, link),
               `Content-Type`(MediaType.text.html)
             )
           case _ => NotFound()
+
+    // shortcut: searches the titles of all assets in memory, and skips assets without entries (findAll joins on entries); upgrade with a SQL search when the library gets big
+    case GET -> Root / EntryMediaIdVar(
+          id
+        ) / "link-search" :? OptionalSearchQueryParam(
+          search
+        ) =>
+      val words =
+        search.toList.flatMap(_.toLowerCase.split("\\s+")).filter(_.nonEmpty)
+      (if words.isEmpty then List.empty.pure[ConnectionIO]
+       else
+         assetRepository.findAll.map: assets =>
+           assets
+             .collect:
+               case (asset, _, entries)
+                   if words.forall(asset.title.toLowerCase.contains) =>
+                 (asset, entries.sortBy(_.no))
+             .sortBy(_._1.title)
+             .take(10)
+      ).transact(xa)
+        .flatMap: results =>
+          Ok(
+            view.renderLinkResults(id, results),
+            `Content-Type`(MediaType.text.html)
+          )
+
+    case req @ POST -> Root / EntryMediaIdVar(id) / "link" =>
+      req
+        .as[UrlForm]
+        .flatMap: form =>
+          val assetId =
+            form.getFirst("assetId").flatMap(_.toLongOption).map(AssetId(_))
+          val entryId =
+            form.getFirst("entryId").flatMap(_.toLongOption).map(EntryId(_))
+          assetId match
+            case None => BadRequest("assetId is required")
+            case Some(assetId) =>
+              (for
+                media <- repository.findById(id)
+                found <- assetRepository.findById(assetId)
+                link = found.flatMap: (_, entries) =>
+                  entryId match
+                    case None => Some(MediaLink.ToAsset(assetId))
+                    case Some(entryId) =>
+                      Option.when(entries.exists(_.id == entryId))(
+                        MediaLink.ToEntry(assetId, entryId)
+                      )
+                _ <- (media, link).tupled.traverse_((_, link) =>
+                  repository.link(id, link)
+                )
+              yield (media, link))
+                .transact(xa)
+                .flatMap:
+                  case (None, _) => NotFound()
+                  case (_, None) => BadRequest("Unknown asset or entry")
+                  case _         => seeOtherToReader(id)
+
+    case POST -> Root / EntryMediaIdVar(id) / "unlink" =>
+      (for
+        media <- repository.findById(id)
+        _     <- media.traverse_(_ => repository.unlink(id))
+      yield media)
+        .transact(xa)
+        .flatMap:
+          case None    => NotFound()
+          case Some(_) => seeOtherToReader(id)
 
     case req @ POST -> Root / EntryMediaIdVar(id) / "tags" =>
       req
@@ -136,6 +207,33 @@ class EntryMediaController(
               .getOrElseF(NotFound())
 
   val routes = Router("entry-media" -> httpRoutes)
+
+  private def seeOtherToReader(id: EntryMediaId) =
+    SeeOther(Location(Uri.unsafeFromString(s"/entry-media/$id/read")))
+
+  private def findLinks(
+      mediaList: List[EntryMedia]
+  ): ConnectionIO[Map[EntryMediaId, LinkInfo]] =
+    mediaList
+      .flatMap(_.assetId)
+      .distinct
+      .traverse(id => assetRepository.findById(id).map(id -> _))
+      .map: found =>
+        val assetsById = found.collect { case (id, Some(asset)) =>
+          id -> asset
+        }.toMap
+        mediaList
+          .flatMap: media =>
+            for
+              assetId          <- media.assetId
+              (asset, entries) <- assetsById.get(assetId)
+              entry = media.entryId.flatMap(id => entries.find(_.id == id))
+            yield media.id -> LinkInfo(
+              asset.id,
+              asset.title,
+              entry.map(LinkInfo.entryLabel)
+            )
+          .toMap
 
 object EntryMediaController:
   val pageSize = 24

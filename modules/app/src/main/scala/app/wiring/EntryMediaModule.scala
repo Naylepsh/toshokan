@@ -10,13 +10,22 @@ case class EntryMediaModule(controller: EntryMediaController)
 
 object EntryMediaModule:
   def make(
+      library: LibraryModule,
       config: Config,
       navBarItems: List[NavBarItem],
       xa: Transactor[IO]
   ): EntryMediaModule =
     val repository = EntryMediaRepository.make
-    val scanner    = EntryMediaScanner.make(repository, config, xa)
-    val view       = EntryMediaView(navBarItems)
+    val scanner =
+      EntryMediaScanner.make(repository, library.assetRepository, config, xa)
+    val view = EntryMediaView(navBarItems)
     EntryMediaModule(
-      EntryMediaController(repository, scanner, view, config, xa)
+      EntryMediaController(
+        repository,
+        library.assetRepository,
+        scanner,
+        view,
+        config,
+        xa
+      )
     )

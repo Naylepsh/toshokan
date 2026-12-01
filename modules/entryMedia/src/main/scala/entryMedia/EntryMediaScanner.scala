@@ -12,6 +12,7 @@ import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import entryMedia.domain.*
+import library.asset.AssetRepository
 
 trait EntryMediaScanner:
   def scan: Raise[IO, ScanError] ?=> IO[ScanResult]
@@ -25,6 +26,7 @@ object EntryMediaScanner:
 
   def make(
       repository: EntryMediaRepository,
+      assetRepository: AssetRepository,
       config: Config,
       xa: Transactor[IO]
   ): EntryMediaScanner = new:
@@ -42,11 +44,27 @@ object EntryMediaScanner:
         gone = existing.filter(c =>
           c.missingSince.isEmpty && !seen.contains(c.name)
         )
-        _ <- repository.markMissing(gone.map(_.id), now).transact(xa)
+        _      <- repository.markMissing(gone.map(_.id), now).transact(xa)
+        linked <- autoLink
+        _      <- scribe.cats[IO].info(s"Auto-linked $linked entry media")
         _ <- duplicates.traverse_(d =>
           scribe.cats[IO].warn(s"Duplicate entry media ignored: $d")
         )
       yield ScanResult(seen.size, duplicates)
+
+    /** Only touches media without any link, returns how many got linked */
+    private def autoLink: IO[Int] =
+      (for
+        unlinked <- repository.findUnlinked
+        assets   <- assetRepository.findAll
+        matcher = MediaMatcher.make(
+          assets.map((asset, _, entries) => (asset, entries))
+        )
+        links = unlinked.flatMap(media =>
+          matcher.find(media.name).map(media.id -> _)
+        )
+        _ <- links.traverse_((id, link) => repository.linkIfUnlinked(id, link))
+      yield links.size).transact(xa)
 
     private def candidatesIn(root: Path): IO[List[Candidate]] =
       IO.blocking:

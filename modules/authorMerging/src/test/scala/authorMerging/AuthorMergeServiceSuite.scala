@@ -35,6 +35,7 @@ class AuthorMergeServiceSuite extends CatsEffectSuite:
           authorScrapingConfigRepo,
           assetScrapingConfigRepo,
           malMangaMappingRepo,
+          entryMedia.EntryMediaRepository.make,
           xa
         )
         (service, authorRepo, xa)

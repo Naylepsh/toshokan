@@ -7,6 +7,7 @@ import db.extensions.*
 import doobie.*
 import doobie.implicits.*
 import entryMedia.domain.*
+import library.asset.domain.{AssetId, EntryId}
 import neotype.interop.doobie.given
 
 trait EntryMediaRepository:
@@ -36,6 +37,17 @@ trait EntryMediaRepository:
       thumbnailExt: Option[String]
   ): ConnectionIO[EntryMediaId]
   def markMissing(ids: List[EntryMediaId], since: Long): ConnectionIO[Unit]
+  def findUnlinked: ConnectionIO[List[EntryMedia]]
+
+  /** Overwrites any existing link */
+  def link(id: EntryMediaId, to: MediaLink): ConnectionIO[Unit]
+
+  /** Does nothing when the media is already linked */
+  def linkIfUnlinked(id: EntryMediaId, to: MediaLink): ConnectionIO[Unit]
+  def unlink(id: EntryMediaId): ConnectionIO[Unit]
+
+  /** For merging assets: moves the links of the source asset to the target */
+  def transferAsset(source: AssetId, target: AssetId): ConnectionIO[Unit]
 
 object EntryMediaRepository:
   val make: EntryMediaRepository = new:
@@ -170,6 +182,44 @@ object EntryMediaRepository:
           WHERE ${EntryMediaTable.id === id}
         """.update.run
 
+    override def findUnlinked =
+      select(fr"WHERE ${EntryMediaTable.assetId} IS NULL").to[List]
+
+    override def link(id: EntryMediaId, to: MediaLink) =
+      updateLink(to.asset.some, to.entry, fr"${EntryMediaTable.id === id}")
+
+    override def linkIfUnlinked(id: EntryMediaId, to: MediaLink) =
+      updateLink(
+        to.asset.some,
+        to.entry,
+        fr"${EntryMediaTable.id === id} AND ${EntryMediaTable.assetId} IS NULL"
+      )
+
+    override def unlink(id: EntryMediaId) =
+      updateLink(None, None, fr"${EntryMediaTable.id === id}")
+
+    override def transferAsset(source: AssetId, target: AssetId) =
+      sql"""
+        UPDATE ${EntryMediaTable}
+        SET ${EntryMediaTable.assetId} = $target
+        WHERE ${EntryMediaTable.assetId === source.some}
+      """.update.run.void
+
+    private def updateLink(
+        assetId: Option[AssetId],
+        entryId: Option[EntryId],
+        where: Fragment
+    ) =
+      sql"""
+        ${EntryMediaTable.updateTableX(
+          NonEmptyList.of(
+            _.assetId --> assetId,
+            _.entryId --> entryId
+          )
+        )}
+        WHERE $where
+      """.update.run.void
+
     private def select(rest: Fragment) =
       (sql"SELECT ${EntryMediaTable.*} FROM ${EntryMediaTable} " ++ rest)
         .queryOf(EntryMediaTable.*)
@@ -188,6 +238,8 @@ private object EntryMediaTable extends TableDefinition("entry_media"):
   val size         = Column[Long]("size")
   val thumbnailExt = Column[Option[String]]("thumbnail_ext")
   val missingSince = Column[Option[Long]]("missing_since")
+  val assetId      = Column[Option[AssetId]]("asset_id")
+  val entryId      = Column[Option[EntryId]]("entry_id")
 
   val * = Columns(
     (
@@ -199,7 +251,9 @@ private object EntryMediaTable extends TableDefinition("entry_media"):
       modifiedAt,
       size,
       thumbnailExt,
-      missingSince
+      missingSince,
+      assetId,
+      entryId
     )
   )
 

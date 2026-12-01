@@ -71,6 +71,7 @@ object Main extends IOApp.Simple:
       AuthorScrapingConfigRepository.make,
       AssetScrapingConfigRepository.make,
       MalMangaMappingRepository.make,
+      entryMedia.EntryMediaRepository.make,
       xa
     )
     val authorMergeController = AuthorMergeController(
@@ -111,6 +112,7 @@ object Main extends IOApp.Simple:
       )
       val system = app.wiring.SystemModule.make(shutdownSignal)
       val media = app.wiring.EntryMediaModule.make(
+        library,
         entryMediaConfig,
         navBarItems,
         xa

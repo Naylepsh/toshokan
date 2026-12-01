@@ -10,6 +10,7 @@ import cats.effect.IO
 import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
+import entryMedia.EntryMediaRepository
 import library.asset.AssetRepository
 import library.asset.domain.AssetId
 import library.author.AuthorRepository
@@ -21,6 +22,7 @@ class AuthorMergeService(
     authorScrapingConfigRepo: AuthorScrapingConfigRepository,
     assetScrapingConfigRepo: AssetScrapingConfigRepository,
     malMangaMappingRepo: MalMangaMappingRepository,
+    entryMediaRepo: EntryMediaRepository,
     xa: Transactor[IO]
 ):
   def mergeAuthors(
@@ -49,5 +51,6 @@ class AuthorMergeService(
     for
       _ <- assetScrapingConfigRepo.transferConfigs(source, target)
       _ <- malMangaMappingRepo.transferMappings(source, target)
+      _ <- entryMediaRepo.transferAsset(source, target)
       _ <- assetRepo.mergeAsset(source, target)
     yield ()

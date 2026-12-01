@@ -130,7 +130,7 @@ lazy val authorMerging = project
       Dependencies.http4sServer
     )
   )
-  .dependsOn(core, db, library, assetScraping, assetMapping, http)
+  .dependsOn(core, db, library, assetScraping, assetMapping, http, entryMedia)
 
 lazy val assetImporting = project
   .in(file("modules/assetImporting"))
@@ -171,7 +171,7 @@ lazy val entryMedia = project
       Dependencies.http4sServer
     )
   )
-  .dependsOn(core, db, http)
+  .dependsOn(core, db, http, library)
 
 lazy val app = project
   .in(file("modules/app"))
